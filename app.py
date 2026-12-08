@@ -58,7 +58,7 @@ def get_worksheets():
 
 ws_trees, ws_hist = get_worksheets()
 
-# --- 3. 사진 압축 저장 & 불러오기 (구글 시트 직접 저장 방식) ---
+# --- 3. 사진 압축 저장 & 불러오기 ---
 def compress_photo_to_b64(uploaded_file):
     img = Image.open(uploaded_file)
     img = ImageOps.exif_transpose(img)
@@ -125,6 +125,11 @@ trees_df = pd.DataFrame(trees_records) if trees_records else pd.DataFrame(
 
 # --- UI 시작 ---
 st.title("🌲 본나무와환경(주) 비공개 수목 이력관리")
+
+# 저장·수정·삭제 완료 알림 표시
+if "flash_msg" in st.session_state:
+    st.success(st.session_state.pop("flash_msg"))
+
 tab1, tab2 = st.tabs(["📸 현장 기록 등록 (GPS 자동매칭)", "🗺️ 수목별 진료 차트 & 지도"])
 
 with tab1:
@@ -199,7 +204,7 @@ with tab1:
                         tree_id = target_tree_id
 
                     ws_hist.append_row([tree_id, str(visit_date), dbh, symptoms, treatment, photo_b64])
-                st.success(f"✅ 클라우드 저장 완료! (수목 ID: `{tree_id}`)")
+                st.session_state["flash_msg"] = f"✅ 클라우드 저장 완료! (수목 ID: {tree_id})"
                 st.rerun()
 
 with tab2:
@@ -229,11 +234,15 @@ with tab2:
             st.write(f"- **최초 등록일:** {tree_info['created_at']}")
 
         hist_records = ws_hist.get_all_records()
-        hist_df = pd.DataFrame(hist_records) if hist_records else pd.DataFrame()
-        if not hist_df.empty:
+        if hist_records:
+            hist_df = pd.DataFrame(hist_records)
+            # 구글 시트의 실제 행 번호(2번 줄부터 시작) 기록
+            hist_df["sheet_row"] = range(2, len(hist_df) + 2)
             sub_hist = hist_df[hist_df["tree_id"] == chosen_id].iloc[::-1]
+
             st.markdown("#### 📅 누적 진료 기록")
             for _, h in sub_hist.iterrows():
+                row_num = int(h["sheet_row"])
                 with st.expander(f"📌 {h['visit_date']} | 흉고: {h['dbh']} | {str(h['treatment'])[:30]}", expanded=True):
                     hc1, hc2 = st.columns([1, 3])
                     with hc1:
@@ -243,3 +252,32 @@ with tab2:
                     with hc2:
                         st.write(f"**진단 소견:** {h['symptoms']}")
                         st.write(f"**처방 내역:** {h['treatment']}")
+
+                    # 수정 / 삭제 토글
+                    if st.checkbox("✏️ 이 기록 수정 / 삭제하기", key=f"chk_{row_num}"):
+                        try:
+                            default_date = datetime.strptime(str(h["visit_date"]), "%Y-%m-%d").date()
+                        except Exception:
+                            default_date = datetime.now().date()
+
+                        with st.form(key=f"edit_form_{row_num}"):
+                            ec1, ec2 = st.columns(2)
+                            new_date = ec1.date_input("방문 일자", value=default_date)
+                            new_dbh = ec2.text_input("흉고직경 (cm)", value=str(h["dbh"]))
+                            new_symptoms = st.text_area("진단 소견 (증상)", value=str(h["symptoms"]))
+                            new_treatment = st.text_area("처방 및 방제 내역", value=str(h["treatment"]))
+
+                            if st.form_submit_button("💾 수정 내용 저장", type="primary"):
+                                with st.spinner("수정 내용을 구글 시트에 반영 중..."):
+                                    ws_hist.update(
+                                        range_name=f"B{row_num}:E{row_num}",
+                                        values=[[str(new_date), new_dbh, new_symptoms, new_treatment]]
+                                    )
+                                st.session_state["flash_msg"] = f"✅ {new_date} 진료 기록이 수정되었습니다."
+                                st.rerun()
+
+                        if st.button("🗑️ 이 기록 완전히 삭제하기", key=f"del_{row_num}"):
+                            with st.spinner("구글 시트에서 기록 삭제 중..."):
+                                ws_hist.delete_rows(row_num)
+                            st.session_state["flash_msg"] = "🗑️ 선택한 진료 기록이 삭제되었습니다."
+                            st.rerun()
