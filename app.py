@@ -1,13 +1,12 @@
 import streamlit as st
 import io
 import math
+import base64
 from datetime import datetime
-from PIL import Image, ExifTags
+from PIL import Image, ExifTags, ImageOps
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
 
 st.set_page_config(page_title="본나무와환경(주) 수목 이력관리", layout="wide")
 
@@ -31,30 +30,26 @@ def check_password():
 if not check_password():
     st.stop()
 
-# --- 2. 구글 시트 & 드라이브 연결 ---
+# --- 2. 구글 시트 연결 ---
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive"
 ]
 
 @st.cache_resource
-def get_google_clients():
+def get_google_client():
     creds = Credentials.from_service_account_info(
         dict(st.secrets["gcp_service_account"]), scopes=SCOPES
     )
-    gc = gspread.authorize(creds)
-    drive_service = build("drive", "v3", credentials=creds)
-    return gc, drive_service
+    return gspread.authorize(creds)
 
-gc, drive_service = get_google_clients()
+gc = get_google_client()
 SHEET_NAME = st.secrets.get("SHEET_NAME", "본나무와환경_수목이력DB")
-DRIVE_FOLDER_ID = st.secrets["DRIVE_FOLDER_ID"]
 
 def get_worksheets():
     sh = gc.open(SHEET_NAME)
     ws_trees = sh.worksheet("trees")
     ws_hist = sh.worksheet("history")
-    # 시트가 비어있으면 헤더 자동 생성
     if not ws_trees.get_all_values():
         ws_trees.append_row(["tree_id", "site_name", "species", "lat", "lon", "ref_photo_id", "created_at"])
     if not ws_hist.get_all_values():
@@ -63,26 +58,28 @@ def get_worksheets():
 
 ws_trees, ws_hist = get_worksheets()
 
-# --- 3. 구글 드라이브 사진 업로드 & 비공개 불러오기 ---
-def upload_photo_to_drive(uploaded_file, filename):
-    file_metadata = {"name": filename, "parents": [DRIVE_FOLDER_ID]}
-    media = MediaIoBaseUpload(io.BytesIO(uploaded_file.getvalue()), mimetype="image/jpeg", resumable=True)
-    file = drive_service.files().create(body=file_metadata, media_body=media, fields="id").execute()
-    return file.get("id")
+# --- 3. 사진 압축 저장 & 불러오기 (구글 시트 직접 저장 방식) ---
+def compress_photo_to_b64(uploaded_file):
+    img = Image.open(uploaded_file)
+    img = ImageOps.exif_transpose(img)
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    img.thumbnail((450, 450))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=65)
+    b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
+    if len(b64_str) > 48000:
+        img.thumbnail((320, 320))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=50)
+        b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
+    return b64_str
 
-@st.cache_data(ttl=3600)
-def load_photo_from_drive(file_id):
-    if not file_id:
+def load_photo_from_b64(b64_str):
+    if not b64_str or len(str(b64_str)) < 50:
         return None
     try:
-        request = drive_service.files().get_media(fileId=file_id)
-        fh = io.BytesIO()
-        downloader = MediaIoBaseDownload(fh, request)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        fh.seek(0)
-        return fh.read()
+        return base64.b64decode(b64_str)
     except Exception:
         return None
 
@@ -163,7 +160,7 @@ with tab1:
                 cols = st.columns(min(len(nearby_trees), 3))
                 for idx, nt in enumerate(nearby_trees[:3]):
                     with cols[idx]:
-                        img_bytes = load_photo_from_drive(nt["ref_photo_id"])
+                        img_bytes = load_photo_from_b64(nt["ref_photo_id"])
                         if img_bytes:
                             st.image(img_bytes, caption=f"{nt['tree_id']} ({nt['distance_m']}m)\n{nt['site_name']}", use_container_width=True)
                 options = ["➕ 신규 수목으로 등록"] + [f"{t['tree_id']} | {t['site_name']} ({t['species']}, {t['distance_m']}m)" for t in nearby_trees]
@@ -191,18 +188,17 @@ with tab1:
             treatment = st.text_area("처방 및 방제 내역", placeholder="예: 솔키퍼 수간주사 2병 시공")
 
             if st.form_submit_button("💾 클라우드에 저장하기", type="primary"):
-                with st.spinner("구글 드라이브와 시트에 저장 중..."):
-                    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                    photo_id = upload_photo_to_drive(uploaded_file, f"{timestamp}_{uploaded_file.name}")
+                with st.spinner("구글 시트에 사진과 기록을 저장 중..."):
+                    photo_b64 = compress_photo_to_b64(uploaded_file)
 
                     if is_new:
                         year = datetime.now().year
                         tree_id = f"BN-{year}-{len(trees_df) + 1:04d}"
-                        ws_trees.append_row([tree_id, site_name, species, lat, lon, photo_id, str(visit_date)])
+                        ws_trees.append_row([tree_id, site_name, species, lat, lon, photo_b64, str(visit_date)])
                     else:
                         tree_id = target_tree_id
 
-                    ws_hist.append_row([tree_id, str(visit_date), dbh, symptoms, treatment, photo_id])
+                    ws_hist.append_row([tree_id, str(visit_date), dbh, symptoms, treatment, photo_b64])
                 st.success(f"✅ 클라우드 저장 완료! (수목 ID: `{tree_id}`)")
                 st.rerun()
 
@@ -223,7 +219,7 @@ with tab2:
 
         c_ref, c_meta = st.columns([1, 2])
         with c_ref:
-            ref_bytes = load_photo_from_drive(tree_info["ref_photo_id"])
+            ref_bytes = load_photo_from_b64(tree_info["ref_photo_id"])
             if ref_bytes:
                 st.image(ref_bytes, caption="최초 기준 사진 (지문)", use_container_width=True)
         with c_meta:
@@ -241,7 +237,7 @@ with tab2:
                 with st.expander(f"📌 {h['visit_date']} | 흉고: {h['dbh']} | {str(h['treatment'])[:30]}", expanded=True):
                     hc1, hc2 = st.columns([1, 3])
                     with hc1:
-                        h_bytes = load_photo_from_drive(h["photo_id"])
+                        h_bytes = load_photo_from_b64(h["photo_id"])
                         if h_bytes:
                             st.image(h_bytes, use_container_width=True)
                     with hc2:
