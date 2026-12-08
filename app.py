@@ -164,7 +164,7 @@ tab1, tab2 = st.tabs(["📸 현장 기록 등록 (GPS 자동매칭)", "🗺️ �
 
 with tab1:
     st.subheader("1. 현장 사진 업로드")
-    uploaded_file = st.file_uploader("갤럭시 S23으로 찍은 수목 사진(JPG)을 올려주세요", type=["jpg", "jpeg"])
+    uploaded_file = st.file_uploader("현장 수목 사진을 올려주세요")
 
     if uploaded_file is not None:
         col_img, col_info = st.columns([1, 2])
