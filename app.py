@@ -86,9 +86,9 @@ def analyze_voice_memo(audio_bytes):
     )
     return json.loads(response.text)
 
-# --- 4. 사진 압축 저장 & 불러오기 ---
-def compress_photo_to_b64(uploaded_file):
-    img = Image.open(uploaded_file)
+# --- 4. 사진 압축 저장 & 불러오기 (바이트 데이터 직접 처리) ---
+def compress_photo_to_b64(file_bytes):
+    img = Image.open(io.BytesIO(file_bytes))
     img = ImageOps.exif_transpose(img)
     if img.mode != "RGB":
         img = img.convert("RGB")
@@ -111,13 +111,13 @@ def load_photo_from_b64(b64_str):
     except Exception:
         return None
 
-# --- 5. GPS EXIF 추출 & 거리 계산 ---
+# --- 5. GPS EXIF 추출 & 거리 계산 (바이트 데이터 직접 처리) ---
 def _convert_to_degrees(value):
     return float(value[0]) + (float(value[1]) / 60.0) + (float(value[2]) / 3600.0)
 
-def get_gps_from_image(image_file):
+def get_gps_from_image(file_bytes):
     try:
-        img = Image.open(image_file)
+        img = Image.open(io.BytesIO(file_bytes))
         exif = img.getexif()
         if not exif:
             return None, None
@@ -151,7 +151,6 @@ trees_df = pd.DataFrame(trees_records) if trees_records else pd.DataFrame(
     columns=["tree_id", "site_name", "species", "lat", "lon", "ref_photo_id", "created_at"]
 )
 
-# 음성 분석 결과 저장용 세션 초기화
 for k, default in [("v_site", ""), ("v_species", "소나무"), ("v_dbh", ""), ("v_symptoms", ""), ("v_treatment", "")]:
     if k not in st.session_state:
         st.session_state[k] = default
@@ -169,11 +168,18 @@ with tab1:
     uploaded_file = st.file_uploader("현장 수목 사진을 올려주세요")
 
     if uploaded_file is not None:
+        # 파일 바이트를 한 번만 꺼내서 재사용 (HEIC 중복 읽기 버그 방지)
+        file_bytes = uploaded_file.getvalue()
+
         col_img, col_info = st.columns([1, 2])
         with col_img:
-          st.image(ImageOps.exif_transpose(Image.open(uploaded_file)), caption="오늘 촬영한 사진", use_container_width=True)  
+            try:
+                preview_img = ImageOps.exif_transpose(Image.open(io.BytesIO(file_bytes)))
+                st.image(preview_img, caption="오늘 촬영한 사진", use_container_width=True)
+            except Exception as e:
+                st.error(f"사진을 읽을 수 없습니다: {e}")
 
-        lat, lon = get_gps_from_image(uploaded_file)
+        lat, lon = get_gps_from_image(file_bytes)
         with col_info:
             if lat and lon:
                 st.success(f"📍 GPS 추출 성공! (위도: {lat}, 경도: {lon})")
@@ -252,7 +258,7 @@ with tab1:
 
             if st.form_submit_button("💾 클라우드에 저장하기", type="primary"):
                 with st.spinner("구글 시트에 사진과 기록을 저장 중..."):
-                    photo_b64 = compress_photo_to_b64(uploaded_file)
+                    photo_b64 = compress_photo_to_b64(file_bytes)
 
                     if is_new:
                         year = datetime.now().year
@@ -263,7 +269,6 @@ with tab1:
 
                     ws_hist.append_row([tree_id, str(visit_date), dbh, symptoms, treatment, photo_b64])
 
-                # 다음 기록을 위해 음성 세션 초기화
                 st.session_state["v_site"] = ""
                 st.session_state["v_species"] = "소나무"
                 st.session_state["v_dbh"] = ""
