@@ -5,6 +5,8 @@ import json
 import base64
 from datetime import datetime
 from PIL import Image, ExifTags, ImageOps
+from pillow_heif import register_heif_opener
+register_heif_opener()
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
@@ -169,7 +171,7 @@ with tab1:
     if uploaded_file is not None:
         col_img, col_info = st.columns([1, 2])
         with col_img:
-            st.image(uploaded_file, caption="오늘 촬영한 사진", use_container_width=True)
+          st.image(ImageOps.exif_transpose(Image.open(uploaded_file)), caption="오늘 촬영한 사진", use_container_width=True)  
 
         lat, lon = get_gps_from_image(uploaded_file)
         with col_info:
